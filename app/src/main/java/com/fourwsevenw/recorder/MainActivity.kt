@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.net.Uri
 import android.view.View
 import android.widget.*
 import android.graphics.Color
@@ -19,6 +21,8 @@ class MainActivity : Activity() {
     private lateinit var frameRate: Spinner
     private lateinit var bitrate: Spinner
     private lateinit var audioMode: Spinner
+    private lateinit var controlMode: Spinner
+    private var waitingForOverlayPermission = false
     private lateinit var performanceSwitch: Switch
     private lateinit var status: TextView
 
@@ -57,6 +61,10 @@ class MainActivity : Activity() {
         audioMode = spinner(arrayOf("No audio", "Microphone", "System audio", "Both"), intPref("audioMode", 0))
         content.addView(setting("Audio source", audioMode))
         content.addView(label("System audio capture requires Android 10 or newer and may be restricted by some games.", 12f, Color.LTGRAY))
+        content.addView(section("RECORDING CONTROLS"))
+        controlMode = spinner(arrayOf("Notification controls", "Small floating ball", "No extra controls"), intPref("controlMode", 0))
+        content.addView(setting("Control style", controlMode))
+        content.addView(label("The floating ball appears only while recording. Tap it to open Stop and next-recording FPS controls.", 12f, Color.LTGRAY))
         content.addView(section("OPTIONAL PERFORMANCE"))
         performanceSwitch = Switch(this).apply {
             text = "Game-friendly mode"; setTextColor(Color.WHITE); textSize = 15f
@@ -101,10 +109,9 @@ class MainActivity : Activity() {
     private fun saveSettings() {
         prefs.edit().putInt("resolution", resolution.selectedItemPosition)
             .putInt("fps", frameRate.selectedItemPosition).putInt("bitrate", bitrate.selectedItemPosition)
-            .putInt("audioMode", audioMode.selectedItemPosition).putBoolean("performance", performanceSwitch.isChecked).apply()
+            .putInt("audioMode", audioMode.selectedItemPosition).putInt("controlMode", controlMode.selectedItemPosition).putBoolean("performance", performanceSwitch.isChecked).apply()
     }
-    private fun beginCapture() {
-        if ((audioMode.selectedItemPosition == 1 || audioMode.selectedItemPosition == 3) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    override fun onResume() {\n        super.onResume()\n        if (waitingForOverlayPermission && Settings.canDrawOverlays(this)) {\n            waitingForOverlayPermission = false\n            beginCapture()\n        }\n    }\n    private fun beginCapture() {\n        if (controlMode.selectedItemPosition == 1 && !Settings.canDrawOverlays(this)) {\n            waitingForOverlayPermission = true\n            Toast.makeText(this, "Allow display over other apps for the floating ball, then return here.", Toast.LENGTH_LONG).show()\n            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))\n            return\n        }\n        if ((audioMode.selectedItemPosition == 1 || audioMode.selectedItemPosition == 3) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), requestMic); return
         }
         requestScreenCapture()
@@ -139,6 +146,6 @@ class MainActivity : Activity() {
             putExtra("bitrate", rate); putExtra("audioMode", audioMode.selectedItemPosition)
         }
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
-        status.text = "●  Recording • use the notification Stop button"
+        status.text = if (controlMode.selectedItemPosition == 1) "●  Recording • tap the floating ball for controls" else "●  Recording • use the notification Stop button"
     }
 }
