@@ -12,6 +12,8 @@ import android.net.Uri
 import android.view.View
 import android.widget.*
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.Typeface
 
 class MainActivity : Activity() {
     private val requestCapture = 7001
@@ -72,12 +74,11 @@ class MainActivity : Activity() {
         }
         content.addView(performanceSwitch)
         content.addView(label("When enabled, recording uses 30 FPS and 12 Mbps to reduce encoder load. Your selected resolution is kept.", 12f, Color.LTGRAY))
-        content.addView(Button(this).apply {
-            text = "START RECORDING"; textSize = 16f
+        content.addView(actionButton("START RECORDING", Color.rgb(170, 35, 45)).apply {
+            textSize = 16f
             setOnClickListener { saveSettings(); beginCapture() }
         }, LinearLayout.LayoutParams(-1, 58).apply { topMargin = 28; bottomMargin = 10 })
-        content.addView(Button(this).apply {
-            text = "STOP RECORDING"
+        content.addView(actionButton("STOP RECORDING", Color.rgb(55, 58, 65)).apply {
             setOnClickListener {
                 startService(Intent(this@MainActivity, RecorderService::class.java).setAction(RecorderService.ACTION_STOP))
                 status.text = "Stop requested"
@@ -97,8 +98,44 @@ class MainActivity : Activity() {
         typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(0, 24, 0, 8)
     }
     private fun spinner(items: Array<String>, selected: Int) = Spinner(this).apply {
-        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+        val darkAdapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, items) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                return (convertView as? TextView ?: TextView(this@MainActivity)).apply {
+                    text = getItem(position)
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = roundedBackground(Color.rgb(35, 37, 43), dp(8), Color.rgb(75, 78, 86))
+                }
+            }
+            override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                return (convertView as? TextView ?: TextView(this@MainActivity)).apply {
+                    text = getItem(position)
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                    setBackgroundColor(Color.rgb(30, 32, 38))
+                }
+            }
+        }
+        darkAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        adapter = darkAdapter
+        popupBackground = roundedBackground(Color.rgb(30, 32, 38), dp(8), Color.rgb(75, 78, 86))
         setSelection(selected.coerceIn(items.indices))
+    }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun roundedBackground(fill: Int, radius: Int, stroke: Int) = GradientDrawable().apply {
+        setColor(fill); cornerRadius = radius.toFloat(); setStroke(dp(1), stroke)
+    }
+    private fun actionButton(textValue: String, color: Int) = Button(this).apply {
+        text = textValue
+        isAllCaps = false
+        textSize = 15f
+        setTextColor(Color.WHITE)
+        typeface = Typeface.DEFAULT_BOLD
+        background = GradientDrawable().apply { setColor(color); cornerRadius = dp(10).toFloat() }
+        stateListAnimator = null
+        setPadding(dp(12), 0, dp(12), 0)
     }
     private fun setting(name: String, control: View): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 8, 0, 4) }
