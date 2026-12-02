@@ -160,6 +160,6 @@ class MainActivity : Activity() {
             putExtra("bitrate", rate); putExtra("audioMode", audioMode.selectedItemPosition)
         }
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
-        status.text = if (controlMode.selectedItemPosition == 1) "●  Recording • tap the floating ball for controls" else "●  Recording • use the notification Stop button"
+        status.text = when (controlMode.selectedItemPosition) { 1 -> "●  Recording • tap the floating ball for controls"; 0 -> "●  Recording • use the notification Stop button"; else -> "●  Recording • stop from the app when finished" }
     }
 }
