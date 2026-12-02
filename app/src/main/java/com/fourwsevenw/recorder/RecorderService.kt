@@ -276,6 +276,10 @@ class RecorderService : Service() {
                             if (!moved) {
                                 overlayExpanded = !overlayExpanded
                                 panel.visibility = if (overlayExpanded) View.VISIBLE else View.GONE
+                                if (overlayExpanded) {
+                                    if (params.x > resources.displayMetrics.widthPixels / 2) params.x = (params.x - dp(120)).coerceAtLeast(0)
+                                    if (params.y > resources.displayMetrics.heightPixels / 2) params.y = (params.y - dp(120)).coerceAtLeast(0)
+                                }
                                 params.width = if (overlayExpanded) dp(170) else dp(50)
                                 params.height = if (overlayExpanded) -2 else dp(50)
                                 windowManager?.updateViewLayout(root, params)
@@ -319,7 +323,7 @@ class RecorderService : Service() {
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL, "4W7W Recording", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Persistent notification with a Stop recording action"; setShowBadge(false)
+                description = "Notification required while screen recording is active"; setShowBadge(false)
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
