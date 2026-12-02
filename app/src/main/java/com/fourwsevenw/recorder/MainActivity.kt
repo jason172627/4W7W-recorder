@@ -18,7 +18,7 @@ class MainActivity : Activity() {
     private lateinit var resolution: Spinner
     private lateinit var frameRate: Spinner
     private lateinit var bitrate: Spinner
-    private lateinit var micSwitch: Switch
+    private lateinit var audioMode: Spinner
     private lateinit var performanceSwitch: Switch
     private lateinit var status: TextView
 
@@ -54,12 +54,9 @@ class MainActivity : Activity() {
         bitrate = spinner(arrayOf("8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps", "25 Mbps"), intPref("bitrate", 2))
         content.addView(setting("Video bitrate", bitrate))
         content.addView(section("AUDIO"))
-        micSwitch = Switch(this).apply {
-            text = "Microphone audio"; setTextColor(Color.WHITE); textSize = 15f
-            isChecked = prefs.getBoolean("mic", false); setPadding(0, 12, 0, 12)
-        }
-        content.addView(micSwitch)
-        content.addView(label("Records sound from the tablet microphone. Internal game audio is not included in this build.", 12f, Color.LTGRAY))
+        audioMode = spinner(arrayOf("No audio", "Microphone", "System audio", "Both"), intPref("audioMode", 0))
+        content.addView(setting("Audio source", audioMode))
+        content.addView(label("System audio capture requires Android 10 or newer and may be restricted by some games.", 12f, Color.LTGRAY))
         content.addView(section("OPTIONAL PERFORMANCE"))
         performanceSwitch = Switch(this).apply {
             text = "Game-friendly mode"; setTextColor(Color.WHITE); textSize = 15f
@@ -104,10 +101,10 @@ class MainActivity : Activity() {
     private fun saveSettings() {
         prefs.edit().putInt("resolution", resolution.selectedItemPosition)
             .putInt("fps", frameRate.selectedItemPosition).putInt("bitrate", bitrate.selectedItemPosition)
-            .putBoolean("mic", micSwitch.isChecked).putBoolean("performance", performanceSwitch.isChecked).apply()
+            .putInt("audioMode", audioMode.selectedItemPosition).putBoolean("performance", performanceSwitch.isChecked).apply()
     }
     private fun beginCapture() {
-        if (micSwitch.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if ((audioMode.selectedItemPosition == 1 || audioMode.selectedItemPosition == 3) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), requestMic); return
         }
         requestScreenCapture()
@@ -121,7 +118,7 @@ class MainActivity : Activity() {
         if (requestCode == requestMic) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) requestScreenCapture()
             else {
-                micSwitch.isChecked = false; saveSettings()
+                audioMode.setSelection(if (audioMode.selectedItemPosition == 3) 2 else 0); saveSettings()
                 Toast.makeText(this, "Microphone permission denied. Recording without audio.", Toast.LENGTH_LONG).show()
                 requestScreenCapture()
             }
@@ -139,7 +136,7 @@ class MainActivity : Activity() {
             action = RecorderService.ACTION_START
             putExtra("resultCode", resultCode); putExtra("data", data)
             putExtra("longEdge", longEdge); putExtra("fps", fps)
-            putExtra("bitrate", rate); putExtra("mic", micSwitch.isChecked)
+            putExtra("bitrate", rate); putExtra("audioMode", audioMode.selectedItemPosition)
         }
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
         status.text = "●  Recording • use the notification Stop button"
