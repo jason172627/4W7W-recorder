@@ -1,56 +1,147 @@
 package com.fourwsevenw.recorder
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.view.View
+import android.widget.*
+import android.graphics.Color
 
 class MainActivity : Activity() {
+    private val requestCapture = 7001
+    private val requestMic = 7002
+    private val prefs by lazy { getSharedPreferences("recorder_settings", MODE_PRIVATE) }
+    private lateinit var resolution: Spinner
+    private lateinit var frameRate: Spinner
+    private lateinit var bitrate: Spinner
+    private lateinit var micSwitch: Switch
+    private lateinit var performanceSwitch: Switch
     private lateinit var status: TextView
-    private val REQUEST_CAPTURE = 7001
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
-        layout.addView(TextView(this).apply { text = "4W7W Recorder"; textSize = 26f })
-        layout.addView(TextView(this).apply { text = "Experimental hardware-encoded screen recorder"; textSize = 14f })
-        status = TextView(this).apply { text = "Ready"; textSize = 16f }
-        layout.addView(status)
-        layout.addView(Button(this).apply {
-            text = "Start 1080p / 60 FPS recording"
-            setOnClickListener {
-                val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                startActivityForResult(mgr.createScreenCaptureIntent(), REQUEST_CAPTURE)
-            }
-        })
-        layout.addView(Button(this).apply {
-            text = "Stop recording"
-            setOnClickListener {
-                startService(Intent(this@MainActivity, RecorderService::class.java).setAction(RecorderService.ACTION_STOP))
-                status.text = "Stop requested."
-            }
-        })
-        setContentView(layout)
+        buildScreen()
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7003)
+        }
     }
 
-    @Deprecated("Use Activity Result API in a later revision")
+    private fun buildScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 24, 28, 28)
+            setBackgroundColor(Color.rgb(12, 13, 16))
+        }
+        val scroll = ScrollView(this)
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(TextView(this).apply {
+            text = "4W7W  RECORDER"; textSize = 27f; setTextColor(Color.WHITE)
+            setPadding(0, 8, 0, 4); typeface = android.graphics.Typeface.DEFAULT_BOLD
+        })
+        content.addView(label("SCREEN RECORDING • BUILT FOR GAMEPLAY", 12f, Color.LTGRAY))
+        status = label("●  Ready to record", 15f, Color.rgb(120, 210, 150))
+        status.setPadding(0, 24, 0, 18)
+        content.addView(status)
+        content.addView(section("VIDEO"))
+        resolution = spinner(arrayOf("720p", "1080p", "1440p"), intPref("resolution", 1))
+        content.addView(setting("Resolution", resolution))
+        frameRate = spinner(arrayOf("30 FPS", "60 FPS"), intPref("fps", 1))
+        content.addView(setting("Frame rate", frameRate))
+        bitrate = spinner(arrayOf("8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps", "25 Mbps"), intPref("bitrate", 2))
+        content.addView(setting("Video bitrate", bitrate))
+        content.addView(section("AUDIO"))
+        micSwitch = Switch(this).apply {
+            text = "Microphone audio"; setTextColor(Color.WHITE); textSize = 15f
+            isChecked = prefs.getBoolean("mic", false); setPadding(0, 12, 0, 12)
+        }
+        content.addView(micSwitch)
+        content.addView(label("Records sound from the tablet microphone. Internal game audio is not included in this build.", 12f, Color.LTGRAY))
+        content.addView(section("OPTIONAL PERFORMANCE"))
+        performanceSwitch = Switch(this).apply {
+            text = "Game-friendly mode"; setTextColor(Color.WHITE); textSize = 15f
+            isChecked = prefs.getBoolean("performance", false); setPadding(0, 12, 0, 12)
+        }
+        content.addView(performanceSwitch)
+        content.addView(label("When enabled, recording uses 30 FPS and 12 Mbps to reduce encoder load. Your selected resolution is kept.", 12f, Color.LTGRAY))
+        content.addView(Button(this).apply {
+            text = "START RECORDING"; textSize = 16f
+            setOnClickListener { saveSettings(); beginCapture() }
+        }, LinearLayout.LayoutParams(-1, 58).apply { topMargin = 28; bottomMargin = 10 })
+        content.addView(Button(this).apply {
+            text = "STOP RECORDING"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, RecorderService::class.java).setAction(RecorderService.ACTION_STOP))
+                status.text = "Stop requested"
+            }
+        }, LinearLayout.LayoutParams(-1, 52))
+        content.addView(label("Recordings are saved in Movies / 4W7WRecorder.", 12f, Color.LTGRAY).apply { setPadding(0, 22, 0, 0) })
+        scroll.addView(content)
+        root.addView(scroll)
+        setContentView(root)
+    }
+
+    private fun label(value: String, size: Float, color: Int) = TextView(this).apply {
+        text = value; textSize = size; setTextColor(color)
+    }
+    private fun section(value: String) = TextView(this).apply {
+        text = value; textSize = 12f; setTextColor(Color.rgb(220, 70, 70))
+        typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(0, 24, 0, 8)
+    }
+    private fun spinner(items: Array<String>, selected: Int) = Spinner(this).apply {
+        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+        setSelection(selected.coerceIn(items.indices))
+    }
+    private fun setting(name: String, control: View): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 8, 0, 4) }
+        row.addView(label(name, 14f, Color.WHITE)); row.addView(control)
+        return row
+    }
+    private fun intPref(key: String, fallback: Int) = prefs.getInt(key, fallback)
+    private fun saveSettings() {
+        prefs.edit().putInt("resolution", resolution.selectedItemPosition)
+            .putInt("fps", frameRate.selectedItemPosition).putInt("bitrate", bitrate.selectedItemPosition)
+            .putBoolean("mic", micSwitch.isChecked).putBoolean("performance", performanceSwitch.isChecked).apply()
+    }
+    private fun beginCapture() {
+        if (micSwitch.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), requestMic); return
+        }
+        requestScreenCapture()
+    }
+    private fun requestScreenCapture() {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(manager.createScreenCaptureIntent(), requestCapture)
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == requestMic) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) requestScreenCapture()
+            else {
+                micSwitch.isChecked = false; saveSettings()
+                Toast.makeText(this, "Microphone permission denied. Recording without audio.", Toast.LENGTH_LONG).show()
+                requestScreenCapture()
+            }
+        }
+    }
+    @Deprecated("MediaProjection consent is returned through Activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_CAPTURE && resultCode == RESULT_OK && data != null) {
-            val i = Intent(this, RecorderService::class.java).apply {
-                action = RecorderService.ACTION_START
-                putExtra("resultCode", resultCode)
-                putExtra("data", data)
-                putExtra("width", 1920)
-                putExtra("height", 1080)
-                putExtra("fps", 60)
-                putExtra("bitrate", 12_000_000)
-            }
-            startForegroundService(i)
-            status.text = "Recording started. Use Stop recording to finish."
-        } else if (requestCode == REQUEST_CAPTURE) status.text = "Screen capture permission cancelled."
+        if (requestCode != requestCapture) return
+        if (resultCode != RESULT_OK || data == null) { status.text = "Screen capture permission cancelled"; return }
+        val longEdge = when (resolution.selectedItemPosition) { 0 -> 1280; 2 -> 2560; else -> 1920 }
+        val fps = if (performanceSwitch.isChecked || frameRate.selectedItemPosition == 0) 30 else 60
+        val rate = if (performanceSwitch.isChecked) 12_000_000 else listOf(8, 12, 16, 20, 25)[bitrate.selectedItemPosition] * 1_000_000
+        val service = Intent(this, RecorderService::class.java).apply {
+            action = RecorderService.ACTION_START
+            putExtra("resultCode", resultCode); putExtra("data", data)
+            putExtra("longEdge", longEdge); putExtra("fps", fps)
+            putExtra("bitrate", rate); putExtra("mic", micSwitch.isChecked)
+        }
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
+        status.text = "●  Recording • use the notification Stop button"
     }
 }
