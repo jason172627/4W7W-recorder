@@ -120,7 +120,7 @@ class MainActivity : Activity() {
         }
         darkAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         adapter = darkAdapter
-        popupBackground = roundedBackground(Color.rgb(30, 32, 38), dp(8), Color.rgb(75, 78, 86))
+        setPopupBackgroundDrawable(roundedBackground(Color.rgb(30, 32, 38), dp(8), Color.rgb(75, 78, 86)))
         setSelection(selected.coerceIn(items.indices))
     }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
