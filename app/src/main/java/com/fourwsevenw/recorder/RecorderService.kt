@@ -35,6 +35,7 @@ class RecorderService : Service() {
     companion object {
         const val ACTION_START = "com.fourwsevenw.recorder.START"
         const val ACTION_STOP = "com.fourwsevenw.recorder.STOP"
+        const val ACTION_MIC_TOGGLE = "com.fourwsevenw.recorder.MIC_TOGGLE"
         private const val CHANNEL = "4w7w_recording"
         private const val NOTIFICATION_ID = 77
     }
@@ -69,6 +70,7 @@ class RecorderService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopRecording()
+            ACTION_MIC_TOGGLE -> toggleMic()
             ACTION_START -> {
                 if (running.get()) stopRecording()
                 stopping = false
@@ -91,6 +93,11 @@ class RecorderService : Service() {
             .setContentText("Screen recording is active").setSmallIcon(android.R.drawable.presence_video_online)
             .setOngoing(true).setCategory(Notification.CATEGORY_SERVICE)
         if (control == 0) nb.addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "STOP", stopPi).build())
+        if (hasMic) {
+            val micPi = PendingIntent.getService(this, 79, Intent(this, RecorderService::class.java).setAction(ACTION_MIC_TOGGLE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            nb.addAction(Notification.Action.Builder(android.R.drawable.ic_lock_silent_mode, "TOGGLE MIC", micPi).build())
+        }
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (hasMic && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, nb.build(), types) else startForeground(NOTIFICATION_ID, nb.build())
