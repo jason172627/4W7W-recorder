@@ -111,7 +111,21 @@ class MainActivity : Activity() {
             .putInt("fps", frameRate.selectedItemPosition).putInt("bitrate", bitrate.selectedItemPosition)
             .putInt("audioMode", audioMode.selectedItemPosition).putInt("controlMode", controlMode.selectedItemPosition).putBoolean("performance", performanceSwitch.isChecked).apply()
     }
-    override fun onResume() {\n        super.onResume()\n        if (waitingForOverlayPermission && Settings.canDrawOverlays(this)) {\n            waitingForOverlayPermission = false\n            beginCapture()\n        }\n    }\n    private fun beginCapture() {\n        if (controlMode.selectedItemPosition == 1 && !Settings.canDrawOverlays(this)) {\n            waitingForOverlayPermission = true\n            Toast.makeText(this, "Allow display over other apps for the floating ball, then return here.", Toast.LENGTH_LONG).show()\n            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))\n            return\n        }\n        if ((audioMode.selectedItemPosition == 1 || audioMode.selectedItemPosition == 3) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    override fun onResume() {
+        super.onResume()
+        if (waitingForOverlayPermission && Settings.canDrawOverlays(this)) {
+            waitingForOverlayPermission = false
+            beginCapture()
+        }
+    }
+    private fun beginCapture() {
+        if (controlMode.selectedItemPosition == 1 && !Settings.canDrawOverlays(this)) {
+            waitingForOverlayPermission = true
+            Toast.makeText(this, "Allow display over other apps for the floating ball, then return here.", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        if ((audioMode.selectedItemPosition == 1 || audioMode.selectedItemPosition == 3) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), requestMic); return
         }
         requestScreenCapture()
