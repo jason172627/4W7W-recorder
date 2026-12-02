@@ -55,7 +55,7 @@ class MainActivity : Activity() {
         content.addView(section("VIDEO"))
         resolution = spinner(arrayOf("720p", "1080p", "1440p"), intPref("resolution", 1))
         content.addView(setting("Resolution", resolution))
-        frameRate = spinner(arrayOf("30 FPS", "60 FPS"), intPref("fps", 1))
+        frameRate = spinner(arrayOf("30 FPS", "60 FPS", "90 FPS"), intPref("fps", 1))
         content.addView(setting("Frame rate", frameRate))
         bitrate = spinner(arrayOf("8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps", "25 Mbps"), intPref("bitrate", 2))
         content.addView(setting("Video bitrate", bitrate))
@@ -188,7 +188,7 @@ class MainActivity : Activity() {
         if (requestCode != requestCapture) return
         if (resultCode != RESULT_OK || data == null) { status.text = "Screen capture permission cancelled"; return }
         val longEdge = when (resolution.selectedItemPosition) { 0 -> 1280; 2 -> 2560; else -> 1920 }
-        val fps = if (performanceSwitch.isChecked || frameRate.selectedItemPosition == 0) 30 else 60
+        val fps = if (performanceSwitch.isChecked) 30 else listOf(30, 60, 90)[frameRate.selectedItemPosition]
         val rate = if (performanceSwitch.isChecked) 12_000_000 else listOf(8, 12, 16, 20, 25)[bitrate.selectedItemPosition] * 1_000_000
         val service = Intent(this, RecorderService::class.java).apply {
             action = RecorderService.ACTION_START
