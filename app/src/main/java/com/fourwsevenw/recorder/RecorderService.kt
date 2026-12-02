@@ -1,6 +1,18 @@
 package com.fourwsevenw.recorder
 
 import android.app.*
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.app.Service
 import android.content.ContentValues
 import android.content.Intent
@@ -32,6 +44,9 @@ class RecorderService : Service() {
     private var recordingUri: android.net.Uri? = null
     private var stopping = false
     private var recordingStarted = false
+    private var windowManager: WindowManager? = null
+    private var overlayView: LinearLayout? = null
+    private var overlayExpanded = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -59,7 +74,8 @@ class RecorderService : Service() {
             .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "STOP", stopAction).build())
             .build()
 
-        val mic = intent.getBooleanExtra("mic", false)
+        val audioMode = intent.getIntExtra("audioMode", 0)
+        val mic = audioMode == 1 || audioMode == 3
         if (Build.VERSION.SDK_INT >= 29) {
             var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             if (mic && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -129,6 +145,7 @@ class RecorderService : Service() {
                 mediaRecorder.surface, null, null)
             mediaRecorder.start()
             recordingStarted = true
+            if (getSharedPreferences("recorder_settings", MODE_PRIVATE).getInt("controlMode", 0) == 1 && Settings.canDrawOverlays(this)) showFloatingBall()
         } catch (error: Exception) {
             android.util.Log.e("4W7WRecorder", "Recording failed", error)
             stopRecording()
@@ -154,8 +171,144 @@ class RecorderService : Service() {
             } else contentResolver.delete(uri, null, null)
         }
         recordingUri = null
+        removeFloatingBall()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun showFloatingBall() {
+        if (overlayView != null || !Settings.canDrawOverlays(this)) return
+        try {
+            windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+            }
+            val ball = TextView(this).apply {
+                text = "4W"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = rounded(Color.rgb(190, 35, 45), dp(24))
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                elevation = dp(3).toFloat()
+            }
+            root.addView(ball)
+            val panel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(9), dp(8), dp(9), dp(8))
+                background = rounded(Color.rgb(28, 30, 35), dp(12))
+                visibility = View.GONE
+            }
+            panel.addView(TextView(this).apply {
+                text = "4W7W • RECORDING"
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            panel.addView(TextView(this).apply {
+                text = "FPS for next recording"
+                textSize = 10f
+                setTextColor(Color.LTGRAY)
+                setPadding(0, dp(7), 0, dp(3))
+            })
+            val fpsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
+            val fps30 = smallButton("30", prefs.getInt("fps", 1) == 0) {
+                prefs.edit().putInt("fps", 0).apply()
+                Toast.makeText(this@RecorderService, "30 FPS saved for next recording", Toast.LENGTH_SHORT).show()
+            }
+            val fps60 = smallButton("60", prefs.getInt("fps", 1) == 1) {
+                prefs.edit().putInt("fps", 1).apply()
+                Toast.makeText(this@RecorderService, "60 FPS saved for next recording", Toast.LENGTH_SHORT).show()
+            }
+            fpsRow.addView(fps30, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
+            fpsRow.addView(fps60, LinearLayout.LayoutParams(0, dp(34), 1f))
+            panel.addView(fpsRow)
+            panel.addView(smallButton("STOP RECORDING", true) { stopRecording() },
+                LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(7) })
+            root.addView(panel, LinearLayout.LayoutParams(dp(158), -2).apply { topMargin = dp(5) })
+
+            val params = WindowManager.LayoutParams(
+                dp(50), dp(50),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = (resources.displayMetrics.widthPixels - dp(58)).coerceAtLeast(0)
+                y = resources.displayMetrics.heightPixels / 3
+            }
+            ball.setOnTouchListener(object : View.OnTouchListener {
+                private var downX = 0f
+                private var downY = 0f
+                private var startX = 0
+                private var startY = 0
+                private var moved = false
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    when (event.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = event.rawX; downY = event.rawY
+                            startX = params.x; startY = params.y; moved = false
+                            return true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (event.rawX - downX).toInt()
+                            val dy = (event.rawY - downY).toInt()
+                            if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(5)) moved = true
+                            if (moved) {
+                                params.x = (startX + dx).coerceIn(0, resources.displayMetrics.widthPixels - dp(48))
+                                params.y = (startY + dy).coerceIn(0, resources.displayMetrics.heightPixels - dp(48))
+                                windowManager?.updateViewLayout(root, params)
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (!moved) {
+                                overlayExpanded = !overlayExpanded
+                                panel.visibility = if (overlayExpanded) View.VISIBLE else View.GONE
+                                params.width = if (overlayExpanded) dp(170) else dp(50)
+                                params.height = if (overlayExpanded) -2 else dp(50)
+                                windowManager?.updateViewLayout(root, params)
+                            }
+                            return true
+                        }
+                    }
+                    return false
+                }
+            })
+            windowManager?.addView(root, params)
+            overlayView = root
+        } catch (error: Exception) {
+            android.util.Log.e("4W7WRecorder", "Could not show floating controls", error)
+        }
+    }
+
+    private fun smallButton(title: String, accent: Boolean, action: () -> Unit): Button =
+        Button(this).apply {
+            text = title
+            textSize = 10f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = rounded(if (accent) Color.rgb(160, 35, 42) else Color.rgb(65, 68, 75), dp(8))
+            setPadding(dp(3), 0, dp(3), 0)
+            setOnClickListener { action() }
+        }
+
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = radius.toFloat()
+    }
+
+    private fun removeFloatingBall() {
+        try { overlayView?.let { windowManager?.removeView(it) } } catch (_: Exception) { }
+        overlayView = null
+        windowManager = null
+        overlayExpanded = false
     }
 
     private fun createChannel() {
