@@ -66,13 +66,18 @@ class RecorderService : Service() {
         val stopIntent = Intent(this, RecorderService::class.java).setAction(ACTION_STOP)
         val stopAction = PendingIntent.getService(this, 78, stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(this, CHANNEL)
-            .setContentTitle("4W7W Recorder is recording")
-            .setContentText("Recording screen • tap Stop to finish")
+        val controlMode = getSharedPreferences("recorder_settings", MODE_PRIVATE).getInt("controlMode", 0)
+        val notificationBuilder = Notification.Builder(this, CHANNEL)
+            .setContentTitle("4W7W Recorder")
+            .setContentText(if (controlMode == 0) "Recording • use Stop to finish" else "Screen recording is active")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setOngoing(true).setCategory(Notification.CATEGORY_SERVICE)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "STOP", stopAction).build())
-            .build()
+        if (controlMode == 0) {
+            notificationBuilder.addAction(Notification.Action.Builder(
+                android.R.drawable.ic_media_pause, "STOP", stopAction
+            ).build())
+        }
+        val notification = notificationBuilder.build()
 
         val audioMode = intent.getIntExtra("audioMode", 0)
         val mic = audioMode == 1 || audioMode == 3
