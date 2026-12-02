@@ -59,6 +59,9 @@ class RecorderService : Service() {
     private var videoTrack = -1
     private var audioTrack = -1
     private var muxerStarted = false
+    // Surface-input video timestamps can be based on time since boot; normalize each track to zero.
+    private var firstVideoPtsUs: Long? = null
+    private var firstAudioPtsUs: Long? = null
     private val muxLock = Any()
     private data class Sample(val data: ByteArray, val pts: Long, val flags: Int, val video: Boolean)
     private val queued = ArrayList<Sample>()
@@ -75,6 +78,8 @@ class RecorderService : Service() {
                 if (running.get()) stopRecording()
                 stopping = false
                 started = false
+                firstVideoPtsUs = null
+                firstAudioPtsUs = null
                 startRecording(intent)
             }
         }
@@ -116,7 +121,7 @@ class RecorderService : Service() {
             val ratio = maxOf(sw, sh).toFloat() / minOf(sw, sh).toFloat()
             val width = if (sw >= sh) edge else ((edge / ratio).toInt() / 2) * 2
             val height = if (sw >= sh) ((edge / ratio).toInt() / 2) * 2 else edge
-            val fps = intent.getIntExtra("fps", 60).coerceIn(30, 60)
+            val fps = intent.getIntExtra("fps", 60).coerceIn(30, 90)
             val bitRate = intent.getIntExtra("bitrate", 16_000_000).coerceIn(4_000_000, 40_000_000)
 
             val fileName = "4W7W_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
@@ -268,8 +273,18 @@ class RecorderService : Service() {
                         val data = ByteArray(info.size)
                         b.position(info.offset); b.limit(info.offset + info.size); b.get(data)
                         synchronized(muxLock) {
-                            if (muxerStarted) writeSample(data, info.presentationTimeUs, info.flags, codec === videoCodec)
-                            else if (queued.size < 300) queued.add(Sample(data, info.presentationTimeUs, info.flags, codec === videoCodec))
+                            val isVideo = codec === videoCodec
+                            val rawPts = info.presentationTimeUs
+                            val basePts = if (isVideo) {
+                                if (firstVideoPtsUs == null) firstVideoPtsUs = rawPts
+                                firstVideoPtsUs!!
+                            } else {
+                                if (firstAudioPtsUs == null) firstAudioPtsUs = rawPts
+                                firstAudioPtsUs!!
+                            }
+                            val normalizedPts = (rawPts - basePts).coerceAtLeast(0L)
+                            if (muxerStarted) writeSample(data, normalizedPts, info.flags, isVideo)
+                            else if (queued.size < 300) queued.add(Sample(data, normalizedPts, info.flags, isVideo))
                         }
                     }
                     val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
@@ -326,7 +341,7 @@ class RecorderService : Service() {
             val valid = muxerStarted
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) { }
             try { muxer?.release() } catch (_: Exception) { }
-            muxer = null; muxerStarted = false; videoTrack = -1; audioTrack = -1; queued.clear()
+            muxer = null; muxerStarted = false; videoTrack = -1; audioTrack = -1; queued.clear(); firstVideoPtsUs = null; firstAudioPtsUs = null
             valid
         }
         try { projection?.stop() } catch (_: Exception) { }
@@ -367,6 +382,8 @@ class RecorderService : Service() {
             row.addView(button("30 FPS") { prefs.edit().putInt("fps", 0).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
                 LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
             row.addView(button("60 FPS") { prefs.edit().putInt("fps", 1).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
+                LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
+            row.addView(button("90 FPS") { prefs.edit().putInt("fps", 2).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
                 LinearLayout.LayoutParams(0, dp(34), 1f))
             panel.addView(row)
             if (audioMode == 1 || audioMode == 3) {
@@ -374,7 +391,7 @@ class RecorderService : Service() {
                 panel.addView(micButton, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(6) })
             }
             panel.addView(button("STOP RECORDING", true) { stopRecording() }, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(7) })
-            root.addView(panel, LinearLayout.LayoutParams(dp(158), -2).apply { topMargin = dp(5) })
+            root.addView(panel, LinearLayout.LayoutParams(dp(190), -2).apply { topMargin = dp(5) })
             val p = WindowManager.LayoutParams(dp(50), dp(50), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -398,10 +415,10 @@ class RecorderService : Service() {
                         MotionEvent.ACTION_UP -> if (!moved) {
                             expanded = !expanded; panel.visibility = if (expanded) View.VISIBLE else View.GONE
                             if (expanded) {
-                                if (p.x > resources.displayMetrics.widthPixels / 2) p.x = (p.x - dp(120)).coerceAtLeast(0)
+                                if (p.x > resources.displayMetrics.widthPixels / 2) p.x = (p.x - dp(150)).coerceAtLeast(0)
                                 if (p.y > resources.displayMetrics.heightPixels / 2) p.y = (p.y - dp(120)).coerceAtLeast(0)
                             }
-                            p.width = if (expanded) dp(170) else dp(50)
+                            p.width = if (expanded) dp(195) else dp(50)
                             p.height = if (expanded) -2 else dp(50)
                             wm?.updateViewLayout(root, p); return true
                         }
