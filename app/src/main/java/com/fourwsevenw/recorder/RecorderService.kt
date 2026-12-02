@@ -1,10 +1,21 @@
 package com.fourwsevenw.recorder
 
 import android.app.*
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.VirtualDisplay
+import android.media.*
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Environment
+import android.os.IBinder
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -14,21 +25,11 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import android.app.Service
-import android.content.ContentValues
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.media.MediaRecorder
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
-import android.hardware.display.VirtualDisplay
-import android.os.Build
-import android.os.Environment
-import android.os.IBinder
-import android.provider.MediaStore
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RecorderService : Service() {
     companion object {
@@ -38,24 +39,40 @@ class RecorderService : Service() {
         private const val NOTIFICATION_ID = 77
     }
 
-    private var recorder: MediaRecorder? = null
     private var projection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var outputDescriptor: android.os.ParcelFileDescriptor? = null
-    private var recordingUri: android.net.Uri? = null
+    private var display: VirtualDisplay? = null
+    private var videoCodec: MediaCodec? = null
+    private var audioCodec: MediaCodec? = null
+    private var muxer: MediaMuxer? = null
+    private var descriptor: android.os.ParcelFileDescriptor? = null
+    private var uri: android.net.Uri? = null
+    private var mic: AudioRecord? = null
+    private var playback: AudioRecord? = null
+    private var videoThread: Thread? = null
+    private var audioThread: Thread? = null
+    private val running = AtomicBoolean(false)
+    private val micMuted = AtomicBoolean(false)
     private var stopping = false
-    private var recordingStarted = false
-    private var windowManager: WindowManager? = null
-    private var overlayView: LinearLayout? = null
-    private var overlayExpanded = false
+    private var started = false
+    private var audioMode = 0
+    private var videoTrack = -1
+    private var audioTrack = -1
+    private var muxerStarted = false
+    private val muxLock = Any()
+    private data class Sample(val data: ByteArray, val pts: Long, val flags: Int, val video: Boolean)
+    private val queued = ArrayList<Sample>()
+    private var wm: WindowManager? = null
+    private var overlay: LinearLayout? = null
+    private var expanded = false
+    private var micButton: Button? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopRecording()
             ACTION_START -> {
-                if (recorder != null) stopRecording()
+                if (running.get()) stopRecording()
                 stopping = false
-                recordingStarted = false
+                started = false
                 startRecording(intent)
             }
         }
@@ -64,54 +81,37 @@ class RecorderService : Service() {
 
     private fun startRecording(intent: Intent) {
         createChannel()
-        val stopIntent = Intent(this, RecorderService::class.java).setAction(ACTION_STOP)
-        val stopAction = PendingIntent.getService(this, 78, stopIntent,
+        audioMode = intent.getIntExtra("audioMode", 0)
+        val hasMic = audioMode == 1 || audioMode == 3
+        val hasSystem = audioMode == 2 || audioMode == 3
+        val control = getSharedPreferences("recorder_settings", MODE_PRIVATE).getInt("controlMode", 0)
+        val stopPi = PendingIntent.getService(this, 78, Intent(this, RecorderService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val controlMode = getSharedPreferences("recorder_settings", MODE_PRIVATE).getInt("controlMode", 0)
-        val notificationBuilder = Notification.Builder(this, CHANNEL)
-            .setContentTitle("4W7W Recorder")
-            .setContentText(if (controlMode == 0) "Recording • use Stop to finish" else "Screen recording is active")
-            .setSmallIcon(android.R.drawable.presence_video_online)
+        val nb = Notification.Builder(this, CHANNEL).setContentTitle("4W7W Recorder")
+            .setContentText("Screen recording is active").setSmallIcon(android.R.drawable.presence_video_online)
             .setOngoing(true).setCategory(Notification.CATEGORY_SERVICE)
-        if (controlMode == 0) {
-            notificationBuilder.addAction(Notification.Action.Builder(
-                android.R.drawable.ic_media_pause, "STOP", stopAction
-            ).build())
-        }
-        val notification = notificationBuilder.build()
-
-        val audioMode = intent.getIntExtra("audioMode", 0)
-        val mic = audioMode == 1 || audioMode == 3
-        if (Build.VERSION.SDK_INT >= 29) {
-            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            if (mic && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            startForeground(NOTIFICATION_ID, notification, types)
-        } else startForeground(NOTIFICATION_ID, notification)
+        if (control == 0) nb.addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "STOP", stopPi).build())
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (hasMic && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, nb.build(), types) else startForeground(NOTIFICATION_ID, nb.build())
 
         try {
-            val resultCode = intent.getIntExtra("resultCode", 0)
+            val result = intent.getIntExtra("resultCode", 0)
             val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java)
                 else @Suppress("DEPRECATION") intent.getParcelableExtra("data")
-            val permissionData = data ?: error("Screen capture permission data is missing")
-            val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projection = manager.getMediaProjection(resultCode, permissionData)
+            projection = (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager)
+                .getMediaProjection(result, data ?: error("Screen-capture permission is missing"))
 
-            val metrics = resources.displayMetrics
-            val screenW = metrics.widthPixels
-            val screenH = metrics.heightPixels
-            val longEdge = intent.getIntExtra("longEdge", 1920)
-            val aspect = maxOf(screenW, screenH).toFloat() / minOf(screenW, screenH).toFloat()
-            val width: Int
-            val height: Int
-            if (screenW >= screenH) {
-                width = longEdge
-                height = ((longEdge / aspect).toInt() / 2) * 2
-            } else {
-                height = longEdge
-                width = ((longEdge / aspect).toInt() / 2) * 2
-            }
-            val fps = intent.getIntExtra("fps", 60).coerceIn(24, 60)
-            val videoBitrate = intent.getIntExtra("bitrate", 16_000_000).coerceIn(4_000_000, 40_000_000)
+            val dm = resources.displayMetrics
+            val sw = dm.widthPixels
+            val sh = dm.heightPixels
+            val edge = intent.getIntExtra("longEdge", 1920)
+            val ratio = maxOf(sw, sh).toFloat() / minOf(sw, sh).toFloat()
+            val width = if (sw >= sh) edge else ((edge / ratio).toInt() / 2) * 2
+            val height = if (sw >= sh) ((edge / ratio).toInt() / 2) * 2 else edge
+            val fps = intent.getIntExtra("fps", 60).coerceIn(30, 60)
+            val bitRate = intent.getIntExtra("bitrate", 16_000_000).coerceIn(4_000_000, 40_000_000)
+
             val fileName = "4W7W_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
@@ -119,217 +119,303 @@ class RecorderService : Service() {
                 put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/4W7WRecorder")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
-            recordingUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("Could not create recording file")
-            outputDescriptor = contentResolver.openFileDescriptor(recordingUri!!, "w")
-                ?: error("Could not open recording file")
+            uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: error("Cannot create output file")
+            descriptor = contentResolver.openFileDescriptor(uri!!, "w") ?: error("Cannot open output file")
+            muxer = MediaMuxer(descriptor!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
-            val mediaRecorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else {
-                @Suppress("DEPRECATION") MediaRecorder()
+            val vf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
-            recorder = mediaRecorder
-            if (mic) mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            if (mic) {
-                mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                mediaRecorder.setAudioChannels(1)
-                mediaRecorder.setAudioSamplingRate(44100)
-                mediaRecorder.setAudioEncodingBitRate(128_000)
+            videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+                configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
-            mediaRecorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            mediaRecorder.setVideoSize(width, height)
-            mediaRecorder.setVideoFrameRate(fps)
-            mediaRecorder.setVideoEncodingBitRate(videoBitrate)
-            mediaRecorder.setOutputFile(outputDescriptor!!.fileDescriptor)
-            mediaRecorder.prepare()
+            val surface = videoCodec!!.createInputSurface()
+            videoCodec!!.start()
+
+            if (audioMode != 0) prepareAudio(hasMic, hasSystem)
+
             projection!!.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { stopRecording() }
             }, null)
-            virtualDisplay = projection!!.createVirtualDisplay("4W7WRecorder", width, height,
-                metrics.densityDpi, android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                mediaRecorder.surface, null, null)
-            mediaRecorder.start()
-            recordingStarted = true
-            if (getSharedPreferences("recorder_settings", MODE_PRIVATE).getInt("controlMode", 0) == 1 && Settings.canDrawOverlays(this)) showFloatingBall()
-        } catch (error: Exception) {
-            android.util.Log.e("4W7WRecorder", "Recording failed", error)
+            display = projection!!.createVirtualDisplay("4W7WRecorder", width, height, dm.densityDpi,
+                android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
+
+            running.set(true)
+            videoThread = Thread { videoDrainLoop() }.also { it.start() }
+            if (audioMode != 0) audioThread = Thread { audioLoop() }.also { it.start() }
+            started = true
+            if (control == 1 && Settings.canDrawOverlays(this)) showBall()
+        } catch (e: Exception) {
+            android.util.Log.e("4W7WRecorder", "Start failed", e)
+            Toast.makeText(this, "Could not start: ${e.message}", Toast.LENGTH_LONG).show()
             stopRecording()
         }
+    }
+
+    private fun prepareAudio(useMic: Boolean, usePlayback: Boolean) {
+        check(Build.VERSION.SDK_INT >= 29 || !usePlayback) { "System audio requires Android 10+" }
+        val rate = 44100
+        val mask = AudioFormat.CHANNEL_IN_STEREO
+        val min = AudioRecord.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
+        check(min > 0) { "Audio input is unsupported" }
+        val size = maxOf(min * 2, 8192)
+        fun makeRecord(source: Int): AudioRecord = AudioRecord.Builder().setAudioSource(source)
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+            .setBufferSizeInBytes(size).build()
+        if (useMic) {
+            mic = makeRecord(MediaRecorder.AudioSource.MIC)
+            check(mic!!.state == AudioRecord.STATE_INITIALIZED) { "Microphone initialization failed" }
+            mic!!.startRecording()
+        }
+        if (usePlayback) {
+            val config = AudioPlaybackCaptureConfiguration.Builder(projection!!)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).build()
+            playback = AudioRecord.Builder().setAudioPlaybackCaptureConfig(config)
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(size).build()
+            check(playback!!.state == AudioRecord.STATE_INITIALIZED) { "System audio capture could not initialize" }
+            playback!!.startRecording()
+        }
+        val af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 2).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 128000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        }
+        audioCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+            configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            start()
+        }
+    }
+
+    private fun audioLoop() {
+        val count = 2048
+        val m = ShortArray(count)
+        val s = ShortArray(count)
+        val mixed = ShortArray(count)
+        var frames = 0L
+        val info = MediaCodec.BufferInfo()
+        while (running.get()) {
+            java.util.Arrays.fill(m, 0)
+            java.util.Arrays.fill(s, 0)
+            if (!micMuted.get()) mic?.read(m, 0, count, AudioRecord.READ_NON_BLOCKING)
+            playback?.read(s, 0, count, AudioRecord.READ_NON_BLOCKING)
+            for (i in 0 until count) mixed[i] = (m[i].toInt() + s[i].toInt()).coerceIn(-32768, 32767).toShort()
+            val codec = audioCodec ?: break
+            val index = codec.dequeueInputBuffer(10000)
+            if (index >= 0) {
+                val input = codec.getInputBuffer(index)!!
+                input.clear()
+                mixed.forEach { input.putShort(it) }
+                codec.queueInputBuffer(index, 0, count * 2, frames * 1_000_000L / 44100L, 0)
+                frames += count / 2
+            }
+            drain(codec, false, info)
+        }
+        val codec = audioCodec ?: return
+        try {
+            var idx = codec.dequeueInputBuffer(10000)
+            if (idx < 0) idx = codec.dequeueInputBuffer(10000)
+            if (idx >= 0) codec.queueInputBuffer(idx, 0, 0, frames * 1_000_000L / 44100L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        } catch (_: Exception) { }
+        var eos = false
+        while (!eos) { eos = drain(codec, true, info); if (!eos) Thread.sleep(5) }
+    }
+
+    private fun videoDrainLoop() {
+        val codec = videoCodec ?: return
+        val info = MediaCodec.BufferInfo()
+        while (running.get()) { drain(codec, false, info); try { Thread.sleep(5) } catch (_: Exception) { } }
+        try { codec.signalEndOfInputStream() } catch (_: Exception) { }
+        var eos = false
+        while (!eos) { eos = drain(codec, true, info); if (!eos) Thread.sleep(5) }
+    }
+
+    private fun drain(codec: MediaCodec, wait: Boolean, info: MediaCodec.BufferInfo): Boolean {
+        while (true) {
+            val index = try { codec.dequeueOutputBuffer(info, if (wait) 10000 else 0) } catch (_: Exception) { return true }
+            when {
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> return false
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> synchronized(muxLock) {
+                    val m = muxer ?: return true
+                    if (codec === videoCodec) videoTrack = m.addTrack(codec.outputFormat) else audioTrack = m.addTrack(codec.outputFormat)
+                    startMuxerIfReady()
+                }
+                index >= 0 -> {
+                    val b = codec.getOutputBuffer(index)
+                    if (b != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                        val data = ByteArray(info.size)
+                        b.position(info.offset); b.limit(info.offset + info.size); b.get(data)
+                        synchronized(muxLock) {
+                            if (muxerStarted) writeSample(data, info.presentationTimeUs, info.flags, codec === videoCodec)
+                            else if (queued.size < 300) queued.add(Sample(data, info.presentationTimeUs, info.flags, codec === videoCodec))
+                        }
+                    }
+                    val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                    codec.releaseOutputBuffer(index, false)
+                    if (eos) return true
+                }
+            }
+        }
+    }
+
+    private fun startMuxerIfReady() {
+        if (!muxerStarted && videoTrack >= 0 && (audioMode == 0 || audioTrack >= 0)) {
+            muxer?.start()
+            muxerStarted = true
+            queued.sortedBy { it.pts }.forEach { writeSample(it.data, it.pts, it.flags, it.video) }
+            queued.clear()
+        }
+    }
+
+    private fun writeSample(data: ByteArray, pts: Long, flags: Int, isVideo: Boolean) {
+        val track = if (isVideo) videoTrack else audioTrack
+        if (track < 0) return
+        try {
+            val info = MediaCodec.BufferInfo().apply { set(0, data.size, pts, flags) }
+            muxer?.writeSampleData(track, ByteBuffer.wrap(data), info)
+        } catch (e: Exception) { android.util.Log.e("4W7WRecorder", "Muxer error", e) }
+    }
+
+    private fun toggleMic() {
+        if (audioMode != 1 && audioMode != 3) return
+        val muted = !micMuted.get()
+        micMuted.set(muted)
+        micButton?.text = if (muted) "UNMUTE MIC" else "MUTE MIC"
+        Toast.makeText(this, if (muted) "Microphone muted" else "Microphone unmuted", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopRecording() {
         if (stopping) return
         stopping = true
-        try { recorder?.stop() } catch (_: Exception) { recordingStarted = false }
-        try { virtualDisplay?.release() } catch (_: Exception) { }
-        virtualDisplay = null
-        try { recorder?.reset(); recorder?.release() } catch (_: Exception) { }
-        recorder = null
+        running.set(false)
+        try { mic?.stop() } catch (_: Exception) { }
+        try { playback?.stop() } catch (_: Exception) { }
+        try { audioThread?.join(3000) } catch (_: Exception) { }
+        try { videoThread?.join(3000) } catch (_: Exception) { }
+        try { display?.release() } catch (_: Exception) { }
+        display = null
+        try { mic?.release(); playback?.release() } catch (_: Exception) { }
+        mic = null; playback = null
+        try { audioCodec?.stop(); audioCodec?.release() } catch (_: Exception) { }
+        audioCodec = null
+        try { videoCodec?.stop(); videoCodec?.release() } catch (_: Exception) { }
+        videoCodec = null
+        val validFile = synchronized(muxLock) {
+            val valid = muxerStarted
+            try { if (muxerStarted) muxer?.stop() } catch (_: Exception) { }
+            try { muxer?.release() } catch (_: Exception) { }
+            muxer = null; muxerStarted = false; videoTrack = -1; audioTrack = -1; queued.clear()
+            valid
+        }
         try { projection?.stop() } catch (_: Exception) { }
         projection = null
-        try { outputDescriptor?.close() } catch (_: Exception) { }
-        outputDescriptor = null
-        recordingUri?.let { uri ->
-            if (recordingStarted) {
-                val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                contentResolver.update(uri, values, null, null)
-            } else contentResolver.delete(uri, null, null)
+        try { descriptor?.close() } catch (_: Exception) { }
+        descriptor = null
+        uri?.let { u ->
+            if (started && validFile) contentResolver.update(u, ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }, null, null) else contentResolver.delete(u, null, null)
         }
-        recordingUri = null
-        removeFloatingBall()
+        uri = null
+        removeBall()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    private fun showFloatingBall() {
-        if (overlayView != null || !Settings.canDrawOverlays(this)) return
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun showBall() {
+        if (overlay != null || !Settings.canDrawOverlays(this)) return
         try {
-            windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-            val root = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(3), dp(3), dp(3), dp(3))
-            }
+            wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(3), dp(3), dp(3), dp(3)) }
             val ball = TextView(this).apply {
-                text = "4W"
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = rounded(Color.rgb(190, 35, 45), dp(24))
+                text = "4W"; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER; background = rounded(Color.rgb(190, 35, 45), dp(24))
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-                elevation = dp(3).toFloat()
             }
             root.addView(ball)
             val panel = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(9), dp(8), dp(9), dp(8))
-                background = rounded(Color.rgb(28, 30, 35), dp(12))
-                visibility = View.GONE
+                orientation = LinearLayout.VERTICAL; setPadding(dp(9), dp(8), dp(9), dp(8))
+                background = rounded(Color.rgb(28, 30, 35), dp(12)); visibility = View.GONE
             }
-            panel.addView(TextView(this).apply {
-                text = "4W7W • RECORDING"
-                textSize = 10f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
-            })
-            panel.addView(TextView(this).apply {
-                text = "FPS for next recording"
-                textSize = 10f
-                setTextColor(Color.LTGRAY)
-                setPadding(0, dp(7), 0, dp(3))
-            })
-            val fpsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            panel.addView(TextView(this).apply { text = "4W7W • RECORDING"; textSize = 10f; setTextColor(Color.WHITE) })
+            panel.addView(TextView(this).apply { text = "FPS for next recording"; textSize = 10f; setTextColor(Color.LTGRAY); setPadding(0, dp(7), 0, dp(3)) })
             val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
-            val fps30 = smallButton("30", prefs.getInt("fps", 1) == 0) {
-                prefs.edit().putInt("fps", 0).apply()
-                Toast.makeText(this@RecorderService, "30 FPS saved for next recording", Toast.LENGTH_SHORT).show()
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(button("30 FPS") { prefs.edit().putInt("fps", 0).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
+                LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
+            row.addView(button("60 FPS") { prefs.edit().putInt("fps", 1).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
+                LinearLayout.LayoutParams(0, dp(34), 1f))
+            panel.addView(row)
+            if (audioMode == 1 || audioMode == 3) {
+                micButton = button(if (micMuted.get()) "UNMUTE MIC" else "MUTE MIC") { toggleMic() }
+                panel.addView(micButton, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(6) })
             }
-            val fps60 = smallButton("60", prefs.getInt("fps", 1) == 1) {
-                prefs.edit().putInt("fps", 1).apply()
-                Toast.makeText(this@RecorderService, "60 FPS saved for next recording", Toast.LENGTH_SHORT).show()
-            }
-            fpsRow.addView(fps30, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
-            fpsRow.addView(fps60, LinearLayout.LayoutParams(0, dp(34), 1f))
-            panel.addView(fpsRow)
-            panel.addView(smallButton("STOP RECORDING", true) { stopRecording() },
-                LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(7) })
+            panel.addView(button("STOP RECORDING", true) { stopRecording() }, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(7) })
             root.addView(panel, LinearLayout.LayoutParams(dp(158), -2).apply { topMargin = dp(5) })
-
-            val params = WindowManager.LayoutParams(
-                dp(50), dp(50),
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT
-            ).apply {
+            val p = WindowManager.LayoutParams(dp(50), dp(50), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = (resources.displayMetrics.widthPixels - dp(58)).coerceAtLeast(0)
                 y = resources.displayMetrics.heightPixels / 3
             }
             ball.setOnTouchListener(object : View.OnTouchListener {
-                private var downX = 0f
-                private var downY = 0f
-                private var startX = 0
-                private var startY = 0
-                private var moved = false
-                override fun onTouch(v: View, event: MotionEvent): Boolean {
-                    when (event.action) {
-                        MotionEvent.ACTION_DOWN -> {
-                            downX = event.rawX; downY = event.rawY
-                            startX = params.x; startY = params.y; moved = false
-                            return true
-                        }
+                var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+                override fun onTouch(v: View, e: MotionEvent): Boolean {
+                    when (e.action) {
+                        MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = p.x; startY = p.y; moved = false; return true }
                         MotionEvent.ACTION_MOVE -> {
-                            val dx = (event.rawX - downX).toInt()
-                            val dy = (event.rawY - downY).toInt()
+                            val dx = (e.rawX - downX).toInt(); val dy = (e.rawY - downY).toInt()
                             if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(5)) moved = true
                             if (moved) {
-                                params.x = (startX + dx).coerceIn(0, resources.displayMetrics.widthPixels - dp(48))
-                                params.y = (startY + dy).coerceIn(0, resources.displayMetrics.heightPixels - dp(48))
-                                windowManager?.updateViewLayout(root, params)
-                            }
-                            return true
+                                p.x = (startX + dx).coerceIn(0, resources.displayMetrics.widthPixels - dp(48))
+                                p.y = (startY + dy).coerceIn(0, resources.displayMetrics.heightPixels - dp(48))
+                                wm?.updateViewLayout(root, p)
+                            }; return true
                         }
-                        MotionEvent.ACTION_UP -> {
-                            if (!moved) {
-                                overlayExpanded = !overlayExpanded
-                                panel.visibility = if (overlayExpanded) View.VISIBLE else View.GONE
-                                if (overlayExpanded) {
-                                    if (params.x > resources.displayMetrics.widthPixels / 2) params.x = (params.x - dp(120)).coerceAtLeast(0)
-                                    if (params.y > resources.displayMetrics.heightPixels / 2) params.y = (params.y - dp(120)).coerceAtLeast(0)
-                                }
-                                params.width = if (overlayExpanded) dp(170) else dp(50)
-                                params.height = if (overlayExpanded) -2 else dp(50)
-                                windowManager?.updateViewLayout(root, params)
+                        MotionEvent.ACTION_UP -> if (!moved) {
+                            expanded = !expanded; panel.visibility = if (expanded) View.VISIBLE else View.GONE
+                            if (expanded) {
+                                if (p.x > resources.displayMetrics.widthPixels / 2) p.x = (p.x - dp(120)).coerceAtLeast(0)
+                                if (p.y > resources.displayMetrics.heightPixels / 2) p.y = (p.y - dp(120)).coerceAtLeast(0)
                             }
-                            return true
+                            p.width = if (expanded) dp(170) else dp(50)
+                            p.height = if (expanded) -2 else dp(50)
+                            wm?.updateViewLayout(root, p); return true
                         }
                     }
                     return false
                 }
             })
-            windowManager?.addView(root, params)
-            overlayView = root
-        } catch (error: Exception) {
-            android.util.Log.e("4W7WRecorder", "Could not show floating controls", error)
-        }
+            wm?.addView(root, p); overlay = root
+        } catch (e: Exception) { android.util.Log.e("4W7WRecorder", "Overlay error", e) }
     }
 
-    private fun smallButton(title: String, accent: Boolean, action: () -> Unit): Button =
-        Button(this).apply {
-            text = title
-            textSize = 10f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = rounded(if (accent) Color.rgb(160, 35, 42) else Color.rgb(65, 68, 75), dp(8))
-            setPadding(dp(3), 0, dp(3), 0)
-            setOnClickListener { action() }
-        }
-
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = radius.toFloat()
+    private fun button(label: String, accent: Boolean = false, action: () -> Unit) = Button(this).apply {
+        text = label; textSize = 10f; isAllCaps = false; setTextColor(Color.WHITE)
+        background = rounded(if (accent) Color.rgb(160, 35, 42) else Color.rgb(65, 68, 75), dp(8))
+        setPadding(dp(3), 0, dp(3), 0); setOnClickListener { action() }
     }
-
-    private fun removeFloatingBall() {
-        try { overlayView?.let { windowManager?.removeView(it) } } catch (_: Exception) { }
-        overlayView = null
-        windowManager = null
-        overlayExpanded = false
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius.toFloat() }
+    private fun removeBall() {
+        try { overlay?.let { wm?.removeView(it) } } catch (_: Exception) { }
+        overlay = null; wm = null; expanded = false; micButton = null
     }
-
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL, "4W7W Recording", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Notification required while screen recording is active"; setShowBadge(false)
+            val c = NotificationChannel(CHANNEL, "4W7W Recording", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Required while screen recording is active"; setShowBadge(false)
             }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(c)
         }
     }
-
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onDestroy() { stopRecording(); super.onDestroy() }
+    override fun onDestroy() { if (!stopping) stopRecording(); super.onDestroy() }
 }
