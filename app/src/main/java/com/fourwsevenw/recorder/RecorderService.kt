@@ -211,8 +211,16 @@ class RecorderService : Service() {
         while (running.get()) {
             java.util.Arrays.fill(m, 0)
             java.util.Arrays.fill(s, 0)
-            if (!micMuted.get()) mic?.read(m, 0, count, AudioRecord.READ_NON_BLOCKING)
-            playback?.read(s, 0, count, AudioRecord.READ_NON_BLOCKING)
+            // Blocking reads prevent the AAC encoder from being fed mostly zero-filled
+            // buffers when AudioRecord has not produced a complete non-blocking read.
+            val micRead = mic?.read(m, 0, count, AudioRecord.READ_BLOCKING) ?: 0
+            if (micRead < count) java.util.Arrays.fill(m, micRead.coerceAtLeast(0), count, 0)
+            if (micMuted.get()) java.util.Arrays.fill(m, 0)
+            val playbackRead = playback?.read(s, 0, count, AudioRecord.READ_BLOCKING) ?: 0
+            if (playbackRead < count) java.util.Arrays.fill(s, playbackRead.coerceAtLeast(0), count, 0)
+            if (micRead < 0 || playbackRead < 0) {
+                android.util.Log.w("4W7WRecorder", "AudioRecord read result: mic=$micRead playback=$playbackRead")
+            }
             for (i in 0 until count) mixed[i] = (m[i].toInt() + s[i].toInt()).coerceIn(-32768, 32767).toShort()
             val codec = audioCodec ?: break
             val index = codec.dequeueInputBuffer(10000)
