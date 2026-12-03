@@ -88,6 +88,7 @@ class RecorderService : Service() {
                     removeBall()
                     getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
                     stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopping = true
                     stopSelf()
                 }
             }
@@ -453,7 +454,8 @@ class RecorderService : Service() {
             panel.addView(button("BITRATE: ${prefs.getInt("bitrate", 16_000_000) / 1_000_000} Mbps") {
                 val rates = listOf(8, 12, 16, 20, 25).map { it * 1_000_000 }
                 val current = prefs.getInt("bitrate", 16_000_000)
-                val next = rates[(rates.indexOf(current).takeIf { it >= 0 } ?: 2 + 1) % rates.size]
+                val index = rates.indexOf(current).takeIf { it >= 0 } ?: 2
+                val next = rates[(index + 1) % rates.size]
                 prefs.edit().putInt("bitrate", next).apply()
                 Toast.makeText(this@RecorderService, "Bitrate saved for next recording", Toast.LENGTH_SHORT).show()
             }, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(5) })
@@ -471,6 +473,7 @@ class RecorderService : Service() {
                 if (running.get()) stopRecording(true) else {
                     removeBall()
                     getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+                    stopping = true
                     stopSelf()
                 }
             }, LinearLayout.LayoutParams(-1, dp(32)).apply { topMargin = dp(5) })
@@ -572,5 +575,10 @@ class RecorderService : Service() {
         }
     }
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onDestroy() { if (!stopping) stopRecording(); super.onDestroy() }
+    override fun onDestroy() {
+        if (!stopping) {
+            if (running.get()) stopRecording(true) else removeBall()
+        }
+        super.onDestroy()
+    }
 }
