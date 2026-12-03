@@ -71,6 +71,8 @@ class RecorderService : Service() {
     private var overlay: LinearLayout? = null
     private var expanded = false
     private var micButton: TextView? = null
+    private var statusLabel: TextView? = null
+    private var recordButton: Button? = null
     private var micParams: WindowManager.LayoutParams? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -179,7 +181,10 @@ class RecorderService : Service() {
             videoThread = Thread { videoDrainLoop() }.also { it.start() }
             if (audioMode != 0) audioThread = Thread { audioLoop() }.also { it.start() }
             started = true
-            if (control == 1 && Settings.canDrawOverlays(this)) showBall()
+            if (control == 1 && Settings.canDrawOverlays(this)) {
+                showBall()
+                updateOverlayState()
+            }
         } catch (e: Exception) {
             android.util.Log.e("4W7WRecorder", "Start failed", e)
             Toast.makeText(this, "Could not start: ${e.message}", Toast.LENGTH_LONG).show()
@@ -382,6 +387,7 @@ class RecorderService : Service() {
             stopping = false
             audioMode = getSharedPreferences("recorder_settings", MODE_PRIVATE).getInt("audioMode", 0)
             showBall()
+            updateOverlayState()
             showIdleNotification()
         } else {
             removeBall()
@@ -424,7 +430,7 @@ class RecorderService : Service() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun showBall() {
         if (!Settings.canDrawOverlays(this)) return
-        if (overlay != null) { updateMicBubble(); return }
+        if (overlay != null) { updateOverlayState(); return }
         try {
             wm = getSystemService(WINDOW_SERVICE) as WindowManager
             val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(3), dp(3), dp(3), dp(3)) }
@@ -438,10 +444,11 @@ class RecorderService : Service() {
                 orientation = LinearLayout.VERTICAL; setPadding(dp(9), dp(8), dp(9), dp(8))
                 background = rounded(Color.rgb(28, 30, 35), dp(12)); visibility = View.GONE
             }
-            panel.addView(TextView(this).apply {
+            statusLabel = TextView(this).apply {
                 text = if (running.get()) "4W7W • RECORDING" else "4W7W • READY"
                 textSize = 10f; setTextColor(Color.WHITE)
-            })
+            }
+            panel.addView(statusLabel)
             panel.addView(TextView(this).apply { text = "FPS for next recording"; textSize = 10f; setTextColor(Color.LTGRAY); setPadding(0, dp(7), 0, dp(3)) })
             val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
             val fpsChoices = supportedFpsChoices()
@@ -468,9 +475,10 @@ class RecorderService : Service() {
                 updateMicBubble()
                 Toast.makeText(this@RecorderService, "Audio mode saved for next recording", Toast.LENGTH_SHORT).show()
             }, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(5) })
-            panel.addView(button(if (running.get()) "STOP RECORDING" else "START RECORDING", true) {
+            recordButton = button(if (running.get()) "STOP RECORDING" else "START RECORDING", true) {
                 if (running.get()) stopRecording() else openRecorder()
-            }, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(7) })
+            }
+            panel.addView(recordButton, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(7) })
             panel.addView(button("END APP") {
                 if (running.get()) stopRecording(true) else {
                     removeBall()
@@ -544,6 +552,12 @@ class RecorderService : Service() {
         }.ifEmpty { listOf(30) }
     }
 
+    private fun updateOverlayState() {
+        statusLabel?.text = if (running.get()) "4W7W • RECORDING" else "4W7W • READY"
+        recordButton?.text = if (running.get()) "STOP RECORDING" else "START RECORDING"
+        updateMicBubble()
+    }
+
     private fun updateMicBubble() {
         val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
         val mode = if (running.get()) audioMode else prefs.getInt("audioMode", audioMode)
@@ -591,7 +605,7 @@ class RecorderService : Service() {
     private fun removeBall() {
         try { overlay?.let { wm?.removeView(it) } } catch (_: Exception) { }
         try { micButton?.let { wm?.removeView(it) } } catch (_: Exception) { }
-        overlay = null; micButton = null; micParams = null; wm = null; expanded = false
+        overlay = null; micButton = null; micParams = null; statusLabel = null; recordButton = null; wm = null; expanded = false
     }
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
