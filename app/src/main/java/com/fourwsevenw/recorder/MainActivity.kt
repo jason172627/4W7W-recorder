@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var idleNotificationSwitch: Switch
     private lateinit var status: TextView
     private val fpsCandidates = listOf(30, 60, 90, 120, 144, 165, 180, 200, 240)
+    private val bitrateValues = listOf(8, 12, 16, 20, 25)
     private var activeFpsOptions = listOf(30, 60, 90)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,7 +76,7 @@ class MainActivity : Activity() {
             }
         }
         content.addView(setting("Frame rate (hardware-supported)", frameRate))
-        bitrate = spinner(arrayOf("8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps", "25 Mbps"), intPref("bitrate", 2))
+        bitrate = spinner(arrayOf("8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps", "25 Mbps"), savedBitrateIndex())
         content.addView(setting("Video bitrate", bitrate))
         content.addView(section("AUDIO"))
         audioMode = spinner(arrayOf("No audio", "Microphone", "System audio", "Both"), intPref("audioMode", 0))
@@ -149,6 +150,12 @@ class MainActivity : Activity() {
         setPopupBackgroundDrawable(roundedBackground(Color.rgb(30, 32, 38), dp(8), Color.rgb(75, 78, 86)))
         setSelection(selected.coerceIn(items.indices))
     }
+    private fun savedBitrateIndex(): Int {
+        val saved = prefs.getInt("bitrate", 16_000_000)
+        return if (saved >= 1_000_000) bitrateValues.indexOf(saved / 1_000_000).takeIf { it >= 0 } ?: 2
+        else saved.coerceIn(0, bitrateValues.lastIndex)
+    }
+
     private fun savedFpsValue(): Int {
         val saved = prefs.getInt("fps", 60)
         return if (fpsCandidates.contains(saved)) saved else listOf(30, 60, 90)[saved.coerceIn(0, 2)]
@@ -213,7 +220,8 @@ class MainActivity : Activity() {
     private fun intPref(key: String, fallback: Int) = prefs.getInt(key, fallback)
     private fun saveSettings() {
         prefs.edit().putInt("resolution", resolution.selectedItemPosition)
-            .putInt("fps", activeFpsOptions[frameRate.selectedItemPosition.coerceIn(activeFpsOptions.indices)]).putInt("bitrate", bitrate.selectedItemPosition)
+            .putInt("fps", activeFpsOptions[frameRate.selectedItemPosition.coerceIn(activeFpsOptions.indices)])
+            .putInt("bitrate", bitrateValues[bitrate.selectedItemPosition.coerceIn(bitrateValues.indices)] * 1_000_000)
             .putInt("audioMode", audioMode.selectedItemPosition).putInt("controlMode", controlMode.selectedItemPosition)
             .putBoolean("performance", performanceSwitch.isChecked)
             .putBoolean("idleNotification", idleNotificationSwitch.isChecked).apply()
@@ -233,6 +241,7 @@ class MainActivity : Activity() {
     }
 
     private fun beginCapture() {
+        saveSettings()
         if (controlMode.selectedItemPosition == 1 && !Settings.canDrawOverlays(this)) {
             waitingForOverlayPermission = true
             Toast.makeText(this, "Allow display over other apps for the floating ball, then return here.", Toast.LENGTH_LONG).show()
@@ -269,7 +278,7 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || data == null) { status.text = "Screen capture permission cancelled"; return }
         val longEdge = listOf(1280, 1920, 2560, 3840)[resolution.selectedItemPosition.coerceIn(0, 3)]
         val fps = if (performanceSwitch.isChecked) 30 else activeFpsOptions[frameRate.selectedItemPosition.coerceIn(activeFpsOptions.indices)]
-        val rate = if (performanceSwitch.isChecked) 12_000_000 else listOf(8, 12, 16, 20, 25)[bitrate.selectedItemPosition] * 1_000_000
+        val rate = if (performanceSwitch.isChecked) 12_000_000 else bitrateValues[bitrate.selectedItemPosition] * 1_000_000
         val service = Intent(this, RecorderService::class.java).apply {
             action = RecorderService.ACTION_START
             putExtra("resultCode", resultCode); putExtra("data", data)
