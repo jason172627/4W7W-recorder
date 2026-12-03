@@ -72,7 +72,8 @@ class MainActivity : Activity() {
         resolution.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                refreshFrameRateOptions()
+                val previousFps = activeFpsOptions.getOrNull(frameRate.selectedItemPosition) ?: savedFpsValue()
+                refreshFrameRateOptions(previousFps)
             }
         }
         content.addView(setting("Frame rate (hardware-supported)", frameRate))
@@ -186,10 +187,10 @@ class MainActivity : Activity() {
         }.ifEmpty { listOf(30) }
     }
 
-    private fun refreshFrameRateOptions() {
+    private fun refreshFrameRateOptions(preferredFps: Int = savedFpsValue()) {
         if (!::frameRate.isInitialized) return
         activeFpsOptions = supportedFpsForResolution(resolution.selectedItemPosition)
-        val wanted = savedFpsValue()
+        val wanted = preferredFps
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
             activeFpsOptions.map { "$it FPS" }).apply {
             setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
