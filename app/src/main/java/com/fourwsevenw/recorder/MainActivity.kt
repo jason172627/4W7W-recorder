@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +31,8 @@ class MainActivity : Activity() {
     private lateinit var performanceSwitch: Switch
     private lateinit var idleNotificationSwitch: Switch
     private lateinit var status: TextView
+    private val fpsCandidates = listOf(30, 60, 90, 120, 144, 165, 180, 200, 240)
+    private var activeFpsOptions = listOf(30, 60, 90)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,10 +62,19 @@ class MainActivity : Activity() {
         status.setPadding(0, 24, 0, 18)
         content.addView(status)
         content.addView(section("VIDEO"))
-        resolution = spinner(arrayOf("720p", "1080p", "1440p"), intPref("resolution", 1))
+        resolution = spinner(arrayOf("720p", "1080p", "1440p", "4K (2160p)"), intPref("resolution", 1))
         content.addView(setting("Resolution", resolution))
-        frameRate = spinner(arrayOf("30 FPS", "60 FPS", "90 FPS"), intPref("fps", 1))
-        content.addView(setting("Frame rate", frameRate))
+        activeFpsOptions = supportedFpsForResolution(resolution.selectedItemPosition)
+        val savedFps = savedFpsValue()
+        frameRate = spinner(activeFpsOptions.map { "$it FPS" }.toTypedArray(),
+            activeFpsOptions.indexOf(savedFps).takeIf { it >= 0 } ?: 0)
+        resolution.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshFrameRateOptions()
+            }
+        }
+        content.addView(setting("Frame rate (hardware-supported)", frameRate))
         bitrate = spinner(arrayOf("8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps", "25 Mbps"), intPref("bitrate", 2))
         content.addView(setting("Video bitrate", bitrate))
         content.addView(section("AUDIO"))
@@ -135,6 +149,48 @@ class MainActivity : Activity() {
         setPopupBackgroundDrawable(roundedBackground(Color.rgb(30, 32, 38), dp(8), Color.rgb(75, 78, 86)))
         setSelection(selected.coerceIn(items.indices))
     }
+    private fun savedFpsValue(): Int {
+        val saved = prefs.getInt("fps", 60)
+        return if (fpsCandidates.contains(saved)) saved else listOf(30, 60, 90)[saved.coerceIn(0, 2)]
+    }
+
+    private fun supportedFpsForResolution(resolutionIndex: Int): List<Int> {
+        val edge = listOf(1280, 1920, 2560, 3840)[resolutionIndex.coerceIn(0, 3)]
+        val dm = resources.displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
+        val ratio = maxOf(sw, sh).toFloat() / minOf(sw, sh).toFloat()
+        val width = if (sw >= sh) edge else ((edge / ratio).toInt() / 2) * 2
+        val height = if (sw >= sh) ((edge / ratio).toInt() / 2) * 2 else edge
+        val capabilities = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .asSequence()
+            .filter { info -> info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } }
+            .mapNotNull { info ->
+                try { info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities }
+                catch (_: Exception) { null }
+            }
+            .firstOrNull { caps ->
+                try { caps.areSizeAndRateSupported(width, height, 30.0) } catch (_: Exception) { false }
+            }
+        if (capabilities == null) return listOf(30)
+        return fpsCandidates.filter { fps ->
+            try { capabilities.areSizeAndRateSupported(width, height, fps.toDouble()) }
+            catch (_: Exception) { false }
+        }.ifEmpty { listOf(30) }
+    }
+
+    private fun refreshFrameRateOptions() {
+        if (!::frameRate.isInitialized) return
+        activeFpsOptions = supportedFpsForResolution(resolution.selectedItemPosition)
+        val wanted = savedFpsValue()
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
+            activeFpsOptions.map { "$it FPS" }).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        frameRate.adapter = adapter
+        frameRate.setSelection(activeFpsOptions.indexOf(wanted).takeIf { it >= 0 } ?: 0)
+    }
+
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun roundedBackground(fill: Int, radius: Int, stroke: Int) = GradientDrawable().apply {
         setColor(fill); cornerRadius = radius.toFloat(); setStroke(dp(1), stroke)
@@ -157,7 +213,7 @@ class MainActivity : Activity() {
     private fun intPref(key: String, fallback: Int) = prefs.getInt(key, fallback)
     private fun saveSettings() {
         prefs.edit().putInt("resolution", resolution.selectedItemPosition)
-            .putInt("fps", frameRate.selectedItemPosition).putInt("bitrate", bitrate.selectedItemPosition)
+            .putInt("fps", activeFpsOptions[frameRate.selectedItemPosition.coerceIn(activeFpsOptions.indices)]).putInt("bitrate", bitrate.selectedItemPosition)
             .putInt("audioMode", audioMode.selectedItemPosition).putInt("controlMode", controlMode.selectedItemPosition)
             .putBoolean("performance", performanceSwitch.isChecked)
             .putBoolean("idleNotification", idleNotificationSwitch.isChecked).apply()
@@ -211,8 +267,8 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != requestCapture) return
         if (resultCode != RESULT_OK || data == null) { status.text = "Screen capture permission cancelled"; return }
-        val longEdge = when (resolution.selectedItemPosition) { 0 -> 1280; 2 -> 2560; else -> 1920 }
-        val fps = if (performanceSwitch.isChecked) 30 else listOf(30, 60, 90)[frameRate.selectedItemPosition]
+        val longEdge = listOf(1280, 1920, 2560, 3840)[resolution.selectedItemPosition.coerceIn(0, 3)]
+        val fps = if (performanceSwitch.isChecked) 30 else activeFpsOptions[frameRate.selectedItemPosition.coerceIn(activeFpsOptions.indices)]
         val rate = if (performanceSwitch.isChecked) 12_000_000 else listOf(8, 12, 16, 20, 25)[bitrate.selectedItemPosition] * 1_000_000
         val service = Intent(this, RecorderService::class.java).apply {
             action = RecorderService.ACTION_START
