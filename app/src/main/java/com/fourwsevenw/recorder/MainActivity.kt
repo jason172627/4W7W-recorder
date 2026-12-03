@@ -31,7 +31,7 @@ class MainActivity : Activity() {
     private lateinit var performanceSwitch: Switch
     private lateinit var idleNotificationSwitch: Switch
     private lateinit var status: TextView
-    private val fpsCandidates = listOf(30, 60, 90, 120, 144, 165, 180, 200, 240)
+    private val fpsCandidates = listOf(30, 60, 90, 120, 144)
     private val bitrateValues = listOf(8, 12, 16, 20, 25)
     private var activeFpsOptions = listOf(30, 60, 90)
 
@@ -181,8 +181,12 @@ class MainActivity : Activity() {
                 try { caps.areSizeAndRateSupported(width, height, 30.0) } catch (_: Exception) { false }
             }
         if (capabilities == null) return listOf(30)
+        val displayMax = try {
+            if (Build.VERSION.SDK_INT >= 23) windowManager.defaultDisplay.mode.refreshRate.toInt() else 60
+        } catch (_: Exception) { 60 }
+        val maxUsableFps = minOf(displayMax, 144)
         return fpsCandidates.filter { fps ->
-            try { capabilities.areSizeAndRateSupported(width, height, fps.toDouble()) }
+            fps <= maxUsableFps && try { capabilities.areSizeAndRateSupported(width, height, fps.toDouble()) }
             catch (_: Exception) { false }
         }.ifEmpty { listOf(30) }
     }
@@ -191,12 +195,28 @@ class MainActivity : Activity() {
         if (!::frameRate.isInitialized) return
         activeFpsOptions = supportedFpsForResolution(resolution.selectedItemPosition)
         val wanted = preferredFps
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item,
-            activeFpsOptions.map { "$it FPS" }).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        val darkAdapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item,
+            activeFpsOptions.map { "$it FPS" }) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                return (convertView as? TextView ?: TextView(this@MainActivity)).apply {
+                    text = getItem(position); textSize = 15f; setTextColor(Color.WHITE)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = roundedBackground(Color.rgb(35, 37, 43), dp(8), Color.rgb(75, 78, 86))
+                }
+            }
+            override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                return (convertView as? TextView ?: TextView(this@MainActivity)).apply {
+                    text = getItem(position); textSize = 15f; setTextColor(Color.WHITE)
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                    setBackgroundColor(Color.rgb(30, 32, 38))
+                }
+            }
         }
-        frameRate.adapter = adapter
-        frameRate.setSelection(activeFpsOptions.indexOf(wanted).takeIf { it >= 0 } ?: 0)
+        frameRate.adapter = darkAdapter
+        frameRate.setPopupBackgroundDrawable(roundedBackground(Color.rgb(30, 32, 38), dp(8), Color.rgb(75, 78, 86)))
+        val selectedIndex = activeFpsOptions.indexOf(wanted).takeIf { it >= 0 } ?: 0
+        frameRate.setSelection(selectedIndex)
+        prefs.edit().putInt("fps", activeFpsOptions[selectedIndex]).apply()
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
