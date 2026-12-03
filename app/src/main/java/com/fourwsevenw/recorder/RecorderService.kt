@@ -594,17 +594,61 @@ class RecorderService : Service() {
                 textSize = 9f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
                 background = rounded(Color.rgb(55, 58, 65), dp(24))
-                setOnClickListener { toggleMic() }
             }
+            val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
+            val screenWidth = resources.displayMetrics.widthPixels
+            val screenHeight = resources.displayMetrics.heightPixels
             val params = WindowManager.LayoutParams(
                 dp(48), dp(42), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (resources.displayMetrics.widthPixels - dp(58)).coerceAtLeast(0)
-                y = resources.displayMetrics.heightPixels / 3 + dp(54)
+                x = prefs.getInt("mic_x", (screenWidth - dp(58)).coerceAtLeast(0))
+                    .coerceIn(0, (screenWidth - dp(48)).coerceAtLeast(0))
+                y = prefs.getInt("mic_y", screenHeight / 3 + dp(54))
+                    .coerceIn(0, (screenHeight - dp(42)).coerceAtLeast(0))
             }
+            bubble.setOnTouchListener(object : View.OnTouchListener {
+                private var downX = 0f
+                private var downY = 0f
+                private var startX = 0
+                private var startY = 0
+                private var moved = false
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    when (event.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = event.rawX
+                            downY = event.rawY
+                            startX = params.x
+                            startY = params.y
+                            moved = false
+                            return true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (event.rawX - downX).toInt()
+                            val dy = (event.rawY - downY).toInt()
+                            if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(5)) moved = true
+                            if (moved) {
+                                params.x = (startX + dx).coerceIn(0, (screenWidth - dp(48)).coerceAtLeast(0))
+                                params.y = (startY + dy).coerceIn(0, (screenHeight - dp(42)).coerceAtLeast(0))
+                                try { wm?.updateViewLayout(bubble, params) } catch (_: Exception) { }
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (moved) {
+                                prefs.edit().putInt("mic_x", params.x).putInt("mic_y", params.y).apply()
+                            } else {
+                                toggleMic()
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_CANCEL -> return true
+                    }
+                    return true
+                }
+            })
             wm?.addView(bubble, params)
             micButton = bubble
             micParams = params
