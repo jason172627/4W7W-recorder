@@ -26,11 +26,15 @@ class MainActivity : Activity() {
     private lateinit var controlMode: Spinner
     private var waitingForOverlayPermission = false
     private lateinit var performanceSwitch: Switch
+    private lateinit var idleNotificationSwitch: Switch
     private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildScreen()
+        if (intent?.getBooleanExtra("start_from_overlay", false) == true) {
+            window.decorView.post { beginCapture() }
+        }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7003)
         }
@@ -66,7 +70,15 @@ class MainActivity : Activity() {
         content.addView(section("RECORDING CONTROLS"))
         controlMode = spinner(arrayOf("Notification controls", "Small floating ball", "No extra controls"), intPref("controlMode", 0))
         content.addView(setting("Control style", controlMode))
-        content.addView(label("The floating ball appears only while recording. Tap it to open Stop and next-recording FPS controls.", 12f, Color.LTGRAY))
+        content.addView(label("The 4W7W ball stays available after stopping. Tap it for Start/Stop, FPS, audio and bitrate. The microphone gets its own small button.", 12f, Color.LTGRAY))
+        idleNotificationSwitch = Switch(this).apply {
+            text = "Show notification while floating controls are idle"
+            setTextColor(Color.WHITE); textSize = 14f
+            isChecked = prefs.getBoolean("idleNotification", false)
+            setPadding(0, dp(12), 0, dp(8))
+        }
+        content.addView(idleNotificationSwitch)
+        content.addView(label("Optional idle notification. Android's recording notification will still appear during an active recording.", 12f, Color.LTGRAY))
         content.addView(section("OPTIONAL PERFORMANCE"))
         performanceSwitch = Switch(this).apply {
             text = "Game-friendly mode"; setTextColor(Color.WHITE); textSize = 15f
@@ -146,7 +158,9 @@ class MainActivity : Activity() {
     private fun saveSettings() {
         prefs.edit().putInt("resolution", resolution.selectedItemPosition)
             .putInt("fps", frameRate.selectedItemPosition).putInt("bitrate", bitrate.selectedItemPosition)
-            .putInt("audioMode", audioMode.selectedItemPosition).putInt("controlMode", controlMode.selectedItemPosition).putBoolean("performance", performanceSwitch.isChecked).apply()
+            .putInt("audioMode", audioMode.selectedItemPosition).putInt("controlMode", controlMode.selectedItemPosition)
+            .putBoolean("performance", performanceSwitch.isChecked)
+            .putBoolean("idleNotification", idleNotificationSwitch.isChecked).apply()
     }
     override fun onResume() {
         super.onResume()
@@ -155,12 +169,22 @@ class MainActivity : Activity() {
             beginCapture()
         }
     }
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent?.getBooleanExtra("start_from_overlay", false) == true) {
+            window.decorView.post { beginCapture() }
+        }
+    }
+
     private fun beginCapture() {
         if (controlMode.selectedItemPosition == 1 && !Settings.canDrawOverlays(this)) {
             waitingForOverlayPermission = true
             Toast.makeText(this, "Allow display over other apps for the floating ball, then return here.", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
+        }
+        if (controlMode.selectedItemPosition == 1) {
+            startService(Intent(this, RecorderService::class.java).setAction(RecorderService.ACTION_CONTROLS))
         }
         if (audioMode.selectedItemPosition != 0 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), requestMic); return
