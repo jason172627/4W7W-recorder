@@ -73,6 +73,9 @@ class RecorderService : Service() {
     private var micButton: TextView? = null
     private var statusLabel: TextView? = null
     private var recordButton: Button? = null
+    private var fpsButton: Button? = null
+    private var bitrateButton: Button? = null
+    private var audioModeButton: Button? = null
     private var micParams: WindowManager.LayoutParams? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -453,28 +456,34 @@ class RecorderService : Service() {
             val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
             val fpsChoices = supportedFpsChoices()
             val currentFps = prefs.getInt("fps", 60)
-            panel.addView(button("FPS: ${if (fpsChoices.contains(currentFps)) currentFps else fpsChoices.first()}") {
+            fpsButton = button("FPS: ${if (fpsChoices.contains(currentFps)) currentFps else fpsChoices.first()}") {
                 val current = prefs.getInt("fps", 60)
                 val index = fpsChoices.indexOf(current).takeIf { it >= 0 } ?: 0
                 val next = fpsChoices[(index + 1) % fpsChoices.size]
                 prefs.edit().putInt("fps", next).apply()
+                fpsButton?.text = "FPS: $next"
                 Toast.makeText(this@RecorderService, "FPS saved for next recording", Toast.LENGTH_SHORT).show()
-            }, LinearLayout.LayoutParams(-1, dp(34)))
-            panel.addView(button("BITRATE: ${prefs.getInt("bitrate", 16_000_000) / 1_000_000} Mbps") {
+            }
+            panel.addView(fpsButton, LinearLayout.LayoutParams(-1, dp(34)))
+            bitrateButton = button("BITRATE: ${prefs.getInt("bitrate", 16_000_000) / 1_000_000} Mbps") {
                 val rates = listOf(8, 12, 16, 20, 25).map { it * 1_000_000 }
                 val current = prefs.getInt("bitrate", 16_000_000)
                 val index = rates.indexOf(current).takeIf { it >= 0 } ?: 2
                 val next = rates[(index + 1) % rates.size]
                 prefs.edit().putInt("bitrate", next).apply()
+                bitrateButton?.text = "BITRATE: ${next / 1_000_000} Mbps"
                 Toast.makeText(this@RecorderService, "Bitrate saved for next recording", Toast.LENGTH_SHORT).show()
-            }, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(5) })
-            panel.addView(button("AUDIO: " + listOf("OFF", "MIC", "SYSTEM", "BOTH")[prefs.getInt("audioMode", 0).coerceIn(0, 3)]) {
+            }
+            panel.addView(bitrateButton, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(5) })
+            audioModeButton = button("AUDIO: " + listOf("OFF", "MIC", "SYSTEM", "BOTH")[prefs.getInt("audioMode", 0).coerceIn(0, 3)]) {
                 val next = (prefs.getInt("audioMode", 0) + 1) % 4
                 prefs.edit().putInt("audioMode", next).apply()
+                audioModeButton?.text = "AUDIO: " + listOf("OFF", "MIC", "SYSTEM", "BOTH")[next]
                 if (!running.get()) audioMode = next
                 updateMicBubble()
                 Toast.makeText(this@RecorderService, "Audio mode saved for next recording", Toast.LENGTH_SHORT).show()
-            }, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(5) })
+            }
+            panel.addView(audioModeButton, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(5) })
             recordButton = button(if (running.get()) "STOP RECORDING" else "START RECORDING", true) {
                 if (running.get()) stopRecording() else openRecorder()
             }
@@ -555,6 +564,12 @@ class RecorderService : Service() {
     private fun updateOverlayState() {
         statusLabel?.text = if (running.get()) "4W7W • RECORDING" else "4W7W • READY"
         recordButton?.text = if (running.get()) "STOP RECORDING" else "START RECORDING"
+        val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
+        val fpsChoices = supportedFpsChoices()
+        val selectedFps = prefs.getInt("fps", 60)
+        fpsButton?.text = "FPS: ${if (fpsChoices.contains(selectedFps)) selectedFps else fpsChoices.first()}"
+        bitrateButton?.text = "BITRATE: ${prefs.getInt("bitrate", 16_000_000) / 1_000_000} Mbps"
+        audioModeButton?.text = "AUDIO: " + listOf("OFF", "MIC", "SYSTEM", "BOTH")[prefs.getInt("audioMode", 0).coerceIn(0, 3)]
         updateMicBubble()
     }
 
@@ -605,7 +620,7 @@ class RecorderService : Service() {
     private fun removeBall() {
         try { overlay?.let { wm?.removeView(it) } } catch (_: Exception) { }
         try { micButton?.let { wm?.removeView(it) } } catch (_: Exception) { }
-        overlay = null; micButton = null; micParams = null; statusLabel = null; recordButton = null; wm = null; expanded = false
+        overlay = null; micButton = null; micParams = null; statusLabel = null; recordButton = null; fpsButton = null; bitrateButton = null; audioModeButton = null; wm = null; expanded = false
     }
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
