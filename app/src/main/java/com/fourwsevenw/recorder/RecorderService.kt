@@ -108,6 +108,7 @@ class RecorderService : Service() {
     private fun startRecording(intent: Intent) {
         createChannel()
         audioMode = intent.getIntExtra("audioMode", 0)
+        micMuted.set(false)
         val hasMic = audioMode == 1 || audioMode == 3
         val hasSystem = audioMode == 2 || audioMode == 3
         val control = getSharedPreferences("recorder_settings", MODE_PRIVATE).getInt("controlMode", 0)
@@ -443,14 +444,15 @@ class RecorderService : Service() {
             })
             panel.addView(TextView(this).apply { text = "FPS for next recording"; textSize = 10f; setTextColor(Color.LTGRAY); setPadding(0, dp(7), 0, dp(3)) })
             val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            row.addView(button("30 FPS") { prefs.edit().putInt("fps", 0).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
-                LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
-            row.addView(button("60 FPS") { prefs.edit().putInt("fps", 1).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
-                LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
-            row.addView(button("90 FPS") { prefs.edit().putInt("fps", 2).apply(); Toast.makeText(this@RecorderService, "Saved for next recording", Toast.LENGTH_SHORT).show() },
-                LinearLayout.LayoutParams(0, dp(34), 1f))
-            panel.addView(row)
+            val fpsChoices = supportedFpsChoices()
+            val currentFps = prefs.getInt("fps", 60)
+            panel.addView(button("FPS: ${if (fpsChoices.contains(currentFps)) currentFps else fpsChoices.first()}") {
+                val current = prefs.getInt("fps", 60)
+                val index = fpsChoices.indexOf(current).takeIf { it >= 0 } ?: 0
+                val next = fpsChoices[(index + 1) % fpsChoices.size]
+                prefs.edit().putInt("fps", next).apply()
+                Toast.makeText(this@RecorderService, "FPS saved for next recording", Toast.LENGTH_SHORT).show()
+            }, LinearLayout.LayoutParams(-1, dp(34)))
             panel.addView(button("BITRATE: ${prefs.getInt("bitrate", 16_000_000) / 1_000_000} Mbps") {
                 val rates = listOf(8, 12, 16, 20, 25).map { it * 1_000_000 }
                 val current = prefs.getInt("bitrate", 16_000_000)
@@ -515,6 +517,31 @@ class RecorderService : Service() {
             wm?.addView(root, p); overlay = root
             updateMicBubble()
         } catch (e: Exception) { android.util.Log.e("4W7WRecorder", "Overlay error", e) }
+    }
+
+    private fun supportedFpsChoices(): List<Int> {
+        val prefs = getSharedPreferences("recorder_settings", MODE_PRIVATE)
+        val edge = listOf(1280, 1920, 2560, 3840)[prefs.getInt("resolution", 1).coerceIn(0, 3)]
+        val dm = resources.displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
+        val ratio = maxOf(sw, sh).toFloat() / minOf(sw, sh).toFloat()
+        val width = if (sw >= sh) edge else ((edge / ratio).toInt() / 2) * 2
+        val height = if (sw >= sh) ((edge / ratio).toInt() / 2) * 2 else edge
+        val caps = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .asSequence()
+            .filter { info -> info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } }
+            .mapNotNull { info ->
+                try { info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities }
+                catch (_: Exception) { null }
+            }
+            .firstOrNull { video ->
+                try { video.areSizeAndRateSupported(width, height, 30.0) } catch (_: Exception) { false }
+            } ?: return listOf(30)
+        return listOf(30, 60, 90, 120, 144, 165, 180, 200, 240).filter { fps ->
+            try { caps.areSizeAndRateSupported(width, height, fps.toDouble()) }
+            catch (_: Exception) { false }
+        }.ifEmpty { listOf(30) }
     }
 
     private fun updateMicBubble() {
